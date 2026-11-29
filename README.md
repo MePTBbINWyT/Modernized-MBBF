@@ -56,6 +56,17 @@
 
 ---
 
+### Сборка из исходников:
+1. Установите **Visual Studio 2022** (с компонентом *Разработка классических приложений на C++*) и **vcpkg** (пропишите переменную среды `VCPKG_ROOT`).
+2. Откройте **Developer PowerShell for VS 2022** в корне репозитория и выполните:
+   ```powershell
+   cmake --preset release-msvc
+   cmake --build --preset release-msvc
+   ```
+3. Скомпилированный плагин появится по пути `build/release-msvc/ModernizedMBBF.dll`.
+
+---
+
 ## [EN] DESCRIPTION *(RU is above)*
 
 A native C++ (`CommonLibSSE-NG`) SKSE plugin that resolves the infamous Skyrim **Brawl Bug** at the engine level — without taking up an ESP/ESL plugin slot or overwriting vanilla Papyrus scripts.
