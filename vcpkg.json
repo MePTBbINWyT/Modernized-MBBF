@@ -1,0 +1,9 @@
+{
+    "$schema": "https://githubusercontent.com",
+    "name": "modernized-mbbf",
+    "version-string": "1.0.0",
+    "dependencies": [
+        "commonlibvr-minll",
+        "spdlog"
+    ]
+}

@@ -1,0 +1,21 @@
+set(headers ${headers}
+	src/PCH.h
+    src/Settings.h
+    src/utils/log.h
+    src/utils/AnimUtil.h
+    src/hooks/hook.h
+    src/feed/TargetState.h
+    src/feed/FeedPromptSink.h
+    src/feed/FeedIconOverlay.h
+    src/feed/FeedHealthBarOverlay.h
+    src/feed/WitnessDetection.h
+    src/feed/CombatBark.h
+    src/papyrus/PapyrusCall.h
+    src/integration/OStimIntegration.h
+    src/integration/SexLabIntegration.h
+    src/integration/PoiseIntegration.h
+    src/integration/SkyrimNetIntegration.h
+    src/utils/MenuCheck.h
+    src/feed/AnimationRegistry.h
+    src/integration/UI.h
+)
