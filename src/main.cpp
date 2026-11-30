@@ -1,5 +1,7 @@
 #include "PCH.h"
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -9,6 +11,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -66,7 +69,7 @@ namespace
 
     bool IsActorInQuestAliases(RE::TESQuest* a_quest, RE::Actor* a_actor)
     {
-        if (!a_quest || !a_actor) {
+        if (!a_quest || !a_actor || a_actor->IsPlayerRef()) {
             return false;
         }
 
@@ -115,6 +118,47 @@ namespace
             std::uint16_t minStage{ 0 };
             std::uint16_t maxStage{ 0xFFFF };
             bool strictPlayerAlias{ false };
+            bool pacifyTeammates{ true };
+            mutable std::atomic<std::uint16_t> eventStage{ 0 };
+            mutable std::atomic<bool> hasEventStage{ false };
+
+            BrawlEntry() = default;
+            BrawlEntry(
+                std::string a_name,
+                RE::TESQuest* a_quest,
+                RE::TESFaction* a_faction,
+                std::uint16_t a_minStage,
+                std::uint16_t a_maxStage,
+                bool a_strictPlayerAlias,
+                bool a_pacifyTeammates) :
+                name(std::move(a_name)),
+                quest(a_quest),
+                faction(a_faction),
+                minStage(a_minStage),
+                maxStage(a_maxStage),
+                strictPlayerAlias(a_strictPlayerAlias),
+                pacifyTeammates(a_pacifyTeammates)
+            {}
+
+            BrawlEntry(BrawlEntry&& a_other) noexcept :
+                name(std::move(a_other.name)),
+                quest(a_other.quest),
+                faction(a_other.faction),
+                minStage(a_other.minStage),
+                maxStage(a_other.maxStage),
+                strictPlayerAlias(a_other.strictPlayerAlias),
+                pacifyTeammates(a_other.pacifyTeammates),
+                eventStage(a_other.eventStage.load()),
+                hasEventStage(a_other.hasEventStage.load())
+            {}
+
+            std::uint16_t GetEffectiveStage() const
+            {
+                if (hasEventStage.load(std::memory_order_acquire)) {
+                    return eventStage.load(std::memory_order_acquire);
+                }
+                return quest ? quest->GetCurrentStageID() : 0;
+            }
         };
 
         struct HarmlessExplosion
@@ -129,8 +173,16 @@ namespace
             return &singleton;
         }
 
-        void OnPreLoadGame()
+        void ResetProtections()
         {
+            ++protectionGen_;
+            hasActiveProtections_.store(false, std::memory_order_release);
+
+            for (const auto& entry : entries_) {
+                entry.hasEventStage.store(false, std::memory_order_release);
+                entry.eventStage.store(0, std::memory_order_release);
+            }
+
             {
                 std::unique_lock lock(autoDetectedMutex_);
                 autoDetectedOpponents_.clear();
@@ -156,6 +208,7 @@ namespace
         void Init(std::vector<RE::EffectSetting*>&& a_patchableEffects)
         {
             patchedEffects_ = std::move(a_patchableEffects);
+            std::sort(patchedEffects_.begin(), patchedEffects_.end());
 
             auto* dataHandler = RE::TESDataHandler::GetSingleton();
             if (!dataHandler) {
@@ -170,7 +223,8 @@ namespace
                 bool a_optional = false,
                 std::uint16_t a_minStage = 0,
                 std::uint16_t a_maxStage = 0xFFFF,
-                bool a_strictPlayerAlias = false) {
+                bool a_strictPlayerAlias = false,
+                bool a_pacifyTeammates = true) {
                 if (!dataHandler->LookupModByName(a_mod)) {
                     if (!a_optional) {
                         logger::warn("Brawl profile '{}' skipped: mod '{}' not loaded.", a_label, a_mod);
@@ -189,33 +243,36 @@ namespace
                     return;
                 }
 
-                entries_.push_back(BrawlEntry{
+                entries_.emplace_back(
                     std::string(a_label),
                     quest,
                     faction,
                     a_minStage,
                     a_maxStage,
-                    a_strictPlayerAlias
-                });
+                    a_strictPlayerAlias,
+                    a_pacifyTeammates
+                );
 
                 if (faction) {
-                    logger::info("Registered brawl profile '{}' (Quest [{:08X}], Faction [{:08X}]).",
-                        a_label, quest->GetFormID(), faction->GetFormID());
+                    logger::info("Registered brawl profile '{}' (Quest [{:08X}], Faction [{:08X}], pacify={}).",
+                        a_label, quest->GetFormID(), faction->GetFormID(), a_pacifyTeammates);
                 } else {
-                    logger::info("Registered brawl profile '{}' (Quest [{:08X}], Mode: Quest Aliases).",
-                        a_label, quest->GetFormID());
+                    logger::info("Registered brawl profile '{}' (Quest [{:08X}], Mode: Quest Aliases, pacify={}).",
+                        a_label, quest->GetFormID(), a_pacifyTeammates);
                 }
             };
 
             // Встроенные ванильные дуэли с участием игрока
-            registerEntry("Vanilla Tavern Brawl", "Skyrim.esm", 0x00047AE6, 0x0004CFA6, false, 10, 99, false);         // DGIntimidateQuest
-            registerEntry("Companions Vilkas Training", "Skyrim.esm", 0x000A3EBC, 0x000A3EBD, false, 10, 20, false);   // C00VilkasTrainingQuest
-            registerEntry("Companions Single Combat", "Skyrim.esm", 0x000880EB, 0x000880EC, false, 10, 99, false);     // CompanionsSingleCombatQuest
-            registerEntry("Blades Sky Haven Sparring", "Skyrim.esm", 0x001092D3, 0x00072834, false, 10, 199, false);   // MQSkyHavenSparring
-
+            registerEntry("Vanilla Tavern Brawl", "Skyrim.esm", 0x00047AE6, 0x0004CFA6, false, 10, 99, false, true);          // DGIntimidateQuest
+            registerEntry("Companions Vilkas Training", "Skyrim.esm", 0x000A3EBC, 0x000A3EBD, false, 10, 20, false, true);    // C00VilkasTrainingQuest
+            registerEntry("Companions Single Combat", "Skyrim.esm", 0x000880EB, 0x000880EC, false, 10, 99, false, true);      // CompanionsSingleCombatQuest
+            registerEntry("Blades Sky Haven Sparring", "Skyrim.esm", 0x001092D3, 0x00072834, false, 10, 199, false, true);    // MQSkyHavenSparring
+            // Ванильные квестовые сцены с проверкой OnHit, где НЕ нужно тормозить спутников
+            registerEntry("Companions Jorrvaskr Fight", "Skyrim.esm", 0x000BC0BD, 0x00000000, false, 1, 99, false, false);    // C00JorrvaskrFight
+            registerEntry("Windhelm Calixto Pursuit", "Skyrim.esm", 0x0001F7A3, 0x00000000, false, 110, 149, false, false);   // MS11
+            registerEntry("Windhelm Calixto Shadow", "Skyrim.esm", 0x00020556, 0x00000000, false, 10, 19, false, false);      // MS11b
             // Модовые дуэли со сломанным фильтром на PlayerAlias
-            registerEntry("Falskaar Gabriel Brawl", "Falskaar.esm", 0x0018FF7E, 0x0018FF80, true, 10, 99, true);       // FalskaarBrawlQuest
-
+            registerEntry("Falskaar Gabriel Brawl", "Falskaar.esm", 0x0018FF7E, 0x0018FF80, true, 10, 99, true, true);        // FalskaarBrawlQuest
             // Загрузка дополнительных пользовательских профилей из Data/SKSE/Plugins/ModernizedMBBF.json
             LoadCustomProfilesFromJson(registerEntry);
 
@@ -232,7 +289,7 @@ namespace
             }
 
             InstallAddTargetHook();
-            logger::info("UniversalBrawlGuard active: {} profile(s), {} dynamic MagicEffect(s), {} harmless explosion(s).",
+            logger::info("UniversalBrawlGuard active (v1.0.1): {} profile(s), {} dynamic MagicEffect(s), {} harmless explosion(s).",
                 entries_.size(), patchedEffects_.size(), harmlessExplosions_.size());
         }
 
@@ -246,6 +303,8 @@ namespace
 
             for (const auto& entry : entries_) {
                 if (entry.quest && entry.quest->GetFormID() == a_event->formID) {
+                    entry.eventStage.store(a_event->stage, std::memory_order_release);
+                    entry.hasEventStage.store(true, std::memory_order_release);
                     RefreshActiveProtections();
                     break;
                 }
@@ -267,31 +326,19 @@ namespace
             if (actor && target) {
                 if (FindActiveBrawl(actor) != nullptr) {
                     RefreshActiveProtections();
-                } else if (target->IsPlayerRef() && !actor->IsPlayerRef()) {
-                    auto* npcOpponent = actor;
-                    auto* player = RE::PlayerCharacter::GetSingleton();
-                    if (a_event->newState == RE::ACTOR_COMBAT_STATE::kCombat) {
-                        if (IsLikelyUnregisteredPlayerBrawl(player, npcOpponent)) {
-                            {
-                                std::unique_lock lock(autoDetectedMutex_);
-                                autoDetectedOpponents_.insert(npcOpponent->GetFormID());
-                            }
-                            RefreshActiveProtections();
-                        }
-                    } else if (a_event->newState == RE::ACTOR_COMBAT_STATE::kNone) {
-                        bool erased = false;
-                        {
-                            std::unique_lock lock(autoDetectedMutex_);
-                            erased = autoDetectedOpponents_.erase(npcOpponent->GetFormID()) > 0;
-                        }
-                        if (erased) {
-                            RefreshActiveProtections();
-                        }
+                } else if (a_event->newState == RE::ACTOR_COMBAT_STATE::kNone && !actor->IsPlayerRef()) {
+                    bool erased = false;
+                    {
+                        std::unique_lock lock(autoDetectedMutex_);
+                        erased = autoDetectedOpponents_.erase(actor->GetFormID()) > 0;
+                    }
+                    if (erased) {
+                        RefreshActiveProtections();
                     }
                 }
 
                 if (a_event->newState == RE::ACTOR_COMBAT_STATE::kCombat && actor->IsPlayerTeammate()) {
-                    if (IsProtectedBrawlParticipant(target)) {
+                    if (ShouldPacifyAgainstTarget(target)) {
                         QueuePacifyCompanions();
                     }
                 }
@@ -310,8 +357,33 @@ namespace
 
             auto* aggressor = a_event->cause ? a_event->cause->As<RE::Actor>() : nullptr;
             auto* target = a_event->target ? a_event->target->As<RE::Actor>() : nullptr;
+            auto* srcForm = a_event->source != 0 ? RE::TESForm::LookupByID(a_event->source) : nullptr;
+            auto* weap = srcForm ? srcForm->As<RE::TESObjectWEAP>() : nullptr;
+            const bool isUnarmedHit = (a_event->source == 0 || a_event->source == 0x000001F4 || (weap && weap->IsHandToHandMelee()));
 
-            if (aggressor && target && aggressor->IsPlayerTeammate() && IsProtectedBrawlParticipant(target)) {
+            if (aggressor && target && isUnarmedHit) {
+                RE::Actor* npcOpponent = nullptr;
+                if (aggressor->IsPlayerRef() && !target->IsPlayerRef()) {
+                    npcOpponent = target;
+                } else if (target->IsPlayerRef() && !aggressor->IsPlayerRef()) {
+                    npcOpponent = aggressor;
+                }
+                if (npcOpponent && !IsRegisteredBrawlActor(npcOpponent)) {
+                    auto* player = RE::PlayerCharacter::GetSingleton();
+                    if (IsLikelyUnregisteredPlayerBrawl(player, npcOpponent)) {
+                        bool inserted = false;
+                        {
+                            std::unique_lock lock(autoDetectedMutex_);
+                            inserted = autoDetectedOpponents_.emplace(npcOpponent->GetFormID(), std::chrono::steady_clock::now()).second;
+                        }
+                        if (inserted) {
+                            RefreshActiveProtections();
+                        }
+                    }
+                }
+            }
+
+            if (aggressor && target && aggressor->IsPlayerTeammate() && ShouldPacifyAgainstTarget(target)) {
                 QueuePacifyCompanions();
             }
 
@@ -358,7 +430,14 @@ namespace
             auto extractInt = [](const std::string& block, const std::string& key, int defVal) -> int {
                 std::regex re("\"" + key + "\"\\s*:\\s*(-?\\d+)");
                 std::smatch m;
-                return std::regex_search(block, m, re) ? std::stoi(m[1].str()) : defVal;
+                if (!std::regex_search(block, m, re)) {
+                    return defVal;
+                }
+                try {
+                    return std::stoi(m[1].str());
+                } catch (...) {
+                    return defVal;
+                }
             };
             auto extractBool = [](const std::string& block, const std::string& key, bool defVal) -> bool {
                 std::regex re("\"" + key + "\"\\s*:\\s*(true|false)");
@@ -379,7 +458,8 @@ namespace
                 const auto minStage = static_cast<std::uint16_t>(extractInt(block, "minStage", 1));
                 const auto maxStage = static_cast<std::uint16_t>(extractInt(block, "maxStage", 99));
                 const bool strictPlayerAlias = extractBool(block, "strictPlayerAlias", false);
-                a_registerEntry(name, plugin, questID, factionID, true, minStage, maxStage, strictPlayerAlias);
+                const bool pacifyTeammates = extractBool(block, "pacifyTeammates", true);
+                a_registerEntry(name, plugin, questID, factionID, true, minStage, maxStage, strictPlayerAlias, pacifyTeammates);
                 ++loadedCount;
             }
 
@@ -388,12 +468,54 @@ namespace
             }
         }
 
+        bool IsRegisteredBrawlActor(RE::Actor* a_actor) const
+        {
+            if (!a_actor) {
+                return false;
+            }
+            for (const auto& entry : entries_) {
+                if (!entry.quest) {
+                    continue;
+                }
+                if (entry.faction) {
+                    if (a_actor->IsInFaction(entry.faction)) {
+                        return true;
+                    }
+                } else if (IsActorInQuestAliases(entry.quest, a_actor)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         static bool IsLikelyUnregisteredPlayerBrawl(RE::PlayerCharacter* a_player, RE::Actor* a_npc)
         {
             if (!a_player || !a_npc || a_npc->IsGuard() || a_npc->IsPlayerTeammate() || a_npc->IsDead()) {
                 return false;
             }
+            if (!a_npc->HasKeywordString("ActorTypeNPC")) {
+                return false;
+            }
+            if (auto* avOwner = a_npc->AsActorValueOwner()) {
+                if (avOwner->GetActorValue(RE::ActorValue::kAggression) >= 2.0f) {
+                    return false;
+                }
+            }
             return IsActorUnarmedAndNoSpell(a_player) && IsActorUnarmedAndNoSpell(a_npc);
+        }
+
+        bool HasLiveAutoOpponents() const
+        {
+            const auto now = std::chrono::steady_clock::now();
+            std::shared_lock lock(autoDetectedMutex_);
+            for (const auto& [id, addedAt] : autoDetectedOpponents_) {
+                if (auto* npc = RE::TESForm::LookupByID<RE::Actor>(id); npc && !npc->IsDead()) {
+                    if (npc->IsInCombat() || (now - addedAt < std::chrono::seconds(2))) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         bool IsProtectedBrawlParticipant(RE::Actor* a_actor) const
@@ -404,33 +526,104 @@ namespace
             if (FindActiveBrawl(a_actor) != nullptr) {
                 return true;
             }
+            const auto now = std::chrono::steady_clock::now();
             std::shared_lock lock(autoDetectedMutex_);
             if (!autoDetectedOpponents_.empty()) {
-                if (a_actor->IsPlayerRef() || autoDetectedOpponents_.contains(a_actor->GetFormID())) {
-                    return true;
+                if (a_actor->IsPlayerRef()) {
+                    for (const auto& [id, addedAt] : autoDetectedOpponents_) {
+                        if (auto* npc = RE::TESForm::LookupByID<RE::Actor>(id); npc && !npc->IsDead()) {
+                            if (npc->IsInCombat() || (now - addedAt < std::chrono::seconds(2))) {
+                                return true;
+                            }
+                        }
+                    }
+                } else if (auto it = autoDetectedOpponents_.find(a_actor->GetFormID()); it != autoDetectedOpponents_.end()) {
+                    return !a_actor->IsDead() && (a_actor->IsInCombat() || (now - it->second < std::chrono::seconds(2)));
                 }
             }
             return false;
         }
 
+        bool ShouldPacifyAgainstTarget(RE::Actor* a_target) const
+        {
+            if (!a_target) {
+                return false;
+            }
+            if (const auto* brawl = FindActiveBrawl(a_target)) {
+                return brawl->pacifyTeammates;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            std::shared_lock lock(autoDetectedMutex_);
+            if (!autoDetectedOpponents_.empty()) {
+                if (a_target->IsPlayerRef()) {
+                    for (const auto& [id, addedAt] : autoDetectedOpponents_) {
+                        if (auto* npc = RE::TESForm::LookupByID<RE::Actor>(id); npc && !npc->IsDead()) {
+                            if (npc->IsInCombat() || (now - addedAt < std::chrono::seconds(2))) {
+                                return true;
+                            }
+                        }
+                    }
+                } else if (auto it = autoDetectedOpponents_.find(a_target->GetFormID()); it != autoDetectedOpponents_.end()) {
+                    return !a_target->IsDead() && (a_target->IsInCombat() || (now - it->second < std::chrono::seconds(2)));
+                }
+            }
+            return false;
+        }
+
+        bool HasAnyActiveBrawlOrAuto() const
+        {
+            for (const auto& entry : entries_) {
+                if (entry.quest && (entry.quest->IsRunning() || entry.hasEventStage.load(std::memory_order_acquire))) {
+                    const auto stage = entry.GetEffectiveStage();
+                    if (stage >= entry.minStage && stage <= entry.maxStage) {
+                        return true;
+                    }
+                }
+            }
+            return HasLiveAutoOpponents();
+        }
+
         void RefreshActiveProtections()
         {
+            const auto now = std::chrono::steady_clock::now();
+            {
+                std::unique_lock lock(autoDetectedMutex_);
+                for (auto it = autoDetectedOpponents_.begin(); it != autoDetectedOpponents_.end();) {
+                    auto* npc = RE::TESForm::LookupByID<RE::Actor>(it->first);
+                    if (!npc || npc->IsDead()) {
+                        it = autoDetectedOpponents_.erase(it);
+                    } else if (npc->IsInCombat()) {
+                        it->second = now;
+                        ++it;
+                    } else if (now - it->second >= std::chrono::seconds(2)) {
+                        it = autoDetectedOpponents_.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+            }
+
+            const bool anyActive = HasAnyActiveBrawlOrAuto();
+            hasActiveProtections_.store(anyActive, std::memory_order_release);
+
             auto* player = RE::PlayerCharacter::GetSingleton();
             const auto* playerBrawl = FindActiveBrawl(player);
-            bool hasAutoOpponents = false;
-            {
-                std::shared_lock lock(autoDetectedMutex_);
-                hasAutoOpponents = !autoDetectedOpponents_.empty();
-            }
+            const bool hasAutoOpponents = HasLiveAutoOpponents();
             const bool shouldProtectMagic = (playerBrawl != nullptr) || hasAutoOpponents;
             const bool shouldSuppressExplosions = (playerBrawl != nullptr && playerBrawl->strictPlayerAlias);
+
             const bool magicChanged = (magicProtectionActive_.exchange(shouldProtectMagic) != shouldProtectMagic);
             const bool explChanged = (explosionsSuppressed_.exchange(shouldSuppressExplosions) != shouldSuppressExplosions);
             if (!magicChanged && !explChanged) {
                 return;
             }
+
+            const auto gen = protectionGen_.load();
             if (auto* tasks = SKSE::GetTaskInterface()) {
-                tasks->AddTask([this, magicChanged, shouldProtectMagic, explChanged, shouldSuppressExplosions]() {
+                tasks->AddTask([this, gen, magicChanged, shouldProtectMagic, explChanged, shouldSuppressExplosions]() {
+                    if (protectionGen_.load() != gen) {
+                        return;
+                    }
                     if (magicChanged) {
                         for (auto* mgef : patchedEffects_) {
                             if (mgef) {
@@ -459,8 +652,8 @@ namespace
                 return nullptr;
             }
             for (const auto& entry : entries_) {
-                if (entry.quest && entry.quest->IsRunning()) {
-                    const auto stage = entry.quest->GetCurrentStageID();
+                if (entry.quest && (entry.quest->IsRunning() || entry.hasEventStage.load(std::memory_order_acquire))) {
+                    const auto stage = entry.GetEffectiveStage();
                     if (stage >= entry.minStage && stage <= entry.maxStage) {
                         if (entry.faction) {
                             if (a_actor->IsInFaction(entry.faction)) {
@@ -490,7 +683,10 @@ namespace
                             if (auto actor = handle.get()) {
                                 if (actor->IsPlayerTeammate() && actor->IsInCombat()) {
                                     auto combatTarget = actor->GetActorRuntimeData().currentCombatTarget.get();
-                                    if (combatTarget && IsProtectedBrawlParticipant(combatTarget.get())) {
+                                    if (combatTarget && ShouldPacifyAgainstTarget(combatTarget.get())) {
+                                        if (actor->IsWeaponDrawn()) {
+                                            actor->DrawWeaponMagicHands(false);
+                                        }
                                         actor->StopCombat();
                                         actor->StopAlarmOnActor();
                                     }
@@ -506,15 +702,17 @@ namespace
 
         static bool HandleAddTarget(RE::MagicTarget* a_this, RE::MagicTarget::AddTargetData& a_data)
         {
+            auto* self = GetSingleton();
+            if (!self->hasActiveProtections_.load(std::memory_order_acquire)) {
+                return true;
+            }
+
             if (a_data.effect && a_data.effect->baseEffect) {
                 if (auto* ref = a_this ? a_this->GetTargetStatsObject() : nullptr) {
                     if (auto* targetActor = ref->As<RE::Actor>()) {
-                        auto* self = GetSingleton();
                         const auto* activeBrawl = self->FindActiveBrawl(targetActor);
                         const bool isAutoBrawl = !activeBrawl && self->IsProtectedBrawlParticipant(targetActor);
                         if (activeBrawl || isAutoBrawl) {
-                            self->RefreshActiveProtections();
-
                             auto* mgef = a_data.effect->baseEffect;
                             auto* casterActor = a_data.caster ? a_data.caster->As<RE::Actor>() : nullptr;
                             auto* player = RE::PlayerCharacter::GetSingleton();
@@ -531,9 +729,12 @@ namespace
                                 isSelfCast ||
                                 (casterActor && self->IsProtectedBrawlParticipant(casterActor));
 
-                            const bool blockNoHit =
-                                mgef->data.flags.any(RE::EffectSetting::EffectSettingData::Flag::kNoHitEvent) &&
-                                (fromBrawlParticipant || casterActor == nullptr);
+                            const bool hasNoHitFlag = mgef->data.flags.any(RE::EffectSetting::EffectSettingData::Flag::kNoHitEvent);
+                            const bool isInDynamicList = std::binary_search(self->patchedEffects_.begin(), self->patchedEffects_.end(), mgef);
+
+                            const bool blockNoHit = strictAlias
+                                ? ((hasNoHitFlag || isInDynamicList) && (fromBrawlParticipant || casterActor == nullptr))
+                                : (!hasNoHitFlag && isInDynamicList && fromBrawlParticipant);
 
                             const bool isEnvNonLethal =
                                 strictAlias &&
@@ -586,10 +787,12 @@ namespace
         std::vector<RE::EffectSetting*> patchedEffects_;
         std::vector<HarmlessExplosion> harmlessExplosions_;
         mutable std::shared_mutex autoDetectedMutex_;
-        std::unordered_set<RE::FormID> autoDetectedOpponents_;
+        std::unordered_map<RE::FormID, std::chrono::steady_clock::time_point> autoDetectedOpponents_;
         std::atomic<bool> pacifyQueued_{ false };
+        std::atomic<bool> hasActiveProtections_{ false };
         std::atomic<bool> magicProtectionActive_{ false };
         std::atomic<bool> explosionsSuppressed_{ false };
+        std::atomic<std::uint64_t> protectionGen_{ 0 };
     };
 
     void PatchMagicEffects()
@@ -633,7 +836,6 @@ namespace
             }
         };
 
-        // Проход 1: невраждебные плащи, скриптовые ауры и пустые триггеры
         for (auto* mgef : dataHandler->GetFormArray<RE::EffectSetting>()) {
             if (!mgef) {
                 continue;
@@ -652,14 +854,12 @@ namespace
             }
         }
 
-        // Проход 2: пассивные способности (когти каджита, перки перчаток, расовые пассивки, камни)
         for (auto* spell : dataHandler->GetFormArray<RE::SpellItem>()) {
             if (spell && spell->GetSpellType() == RE::MagicSystem::SpellType::kAbility) {
                 collectSpellEffects(spell, abilityCount);
             }
         }
 
-        // Проход 3: заклинания, накладываемые перками (Apply Combat Hit Spell / Apply Bash Spell и др.)
         for (auto* perk : dataHandler->GetFormArray<RE::BGSPerk>()) {
             if (!perk) {
                 continue;
@@ -691,8 +891,8 @@ namespace
         }
         if (a_msg->type == SKSE::MessagingInterface::kDataLoaded) {
             PatchMagicEffects();
-        } else if (a_msg->type == SKSE::MessagingInterface::kPreLoadGame) {
-            UniversalBrawlGuard::GetSingleton()->OnPreLoadGame();
+        } else if (a_msg->type == SKSE::MessagingInterface::kPreLoadGame || a_msg->type == SKSE::MessagingInterface::kNewGame) {
+            UniversalBrawlGuard::GetSingleton()->ResetProtections();
         }
     }
 }
@@ -701,7 +901,7 @@ extern "C" __declspec(dllexport) bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadIn
 {
     SKSE::Init(a_skse);
     SetupLog();
-    logger::info("ModernizedMBBF v1.0.0 loaded.");
+    logger::info("ModernizedMBBF v1.0.1 loaded.");
     if (const auto* messaging = SKSE::GetMessagingInterface()) {
         messaging->RegisterListener("SKSE", OnMessage);
     }
