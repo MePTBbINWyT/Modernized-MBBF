@@ -136,25 +136,6 @@ For most mods, no configuration is needed — the plugin automatically detects m
   ]
 }
 ```
-**Example config:**
-```json
-{
-  "autoDetectBrawls": true,
-  "profiles": [
-    {
-      "name": "Example Mod Brawl",
-      "plugin": "SomeQuestMod.esp",
-      "questFormID": "000800",
-      "factionFormID": "000801",
-      "minStage": 10,
-      "maxStage": 99,
-      "strictPlayerAlias": false,
-      "pacifyTeammates": true,
-      "dynamicNoHit": true
-    }
-  ]
-}
-```
 * `autoDetectBrawls` — global toggle for automatic detection of unregistered street brawls (defaults to `true`).
 * `questFormID` / `factionFormID` — local FormIDs from SSEEdit (strip the first two load-order hex digits; use `"000000"` if the quest uses aliases instead of a faction).
 * `strictPlayerAlias` — set to `true` only for mods with a broken PlayerAlias hit filter (such as *Falskaar*).
