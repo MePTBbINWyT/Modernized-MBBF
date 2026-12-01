@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <regex>
 #include <shared_mutex>
 #include <spdlog/sinks/basic_file_sink.h>
@@ -42,6 +43,11 @@ namespace
                a_av == RE::ActorValue::kMagicka;
     }
 
+    // Форм-ID ванильного оружия «Unarmed» (кулаки), ключевого слова ActorTypeNPC и смещение MagicTarget::AddTarget
+    constexpr RE::FormID kUnarmedWeaponFormID = 0x000001F4;
+    constexpr RE::FormID kActorTypeNpcKeywordFormID = 0x00013794;
+    constexpr std::size_t kAddTargetVFuncIndex = 0x01;
+
     bool IsHarmlessEnvironmentalOrItemEffect(RE::EffectSetting* a_mgef)
     {
         if (!a_mgef) {
@@ -64,7 +70,8 @@ namespace
 
         return arch == RE::EffectArchetypes::ArchetypeID::kScript ||
                arch == RE::EffectArchetypes::ArchetypeID::kValueModifier ||
-               arch == RE::EffectArchetypes::ArchetypeID::kPeakValueModifier;
+               arch == RE::EffectArchetypes::ArchetypeID::kPeakValueModifier ||
+               arch == RE::EffectArchetypes::ArchetypeID::kDualValueModifier;
     }
 
     bool IsActorInQuestAliases(RE::TESQuest* a_quest, RE::Actor* a_actor)
@@ -119,6 +126,7 @@ namespace
             std::uint16_t maxStage{ 0xFFFF };
             bool strictPlayerAlias{ false };
             bool pacifyTeammates{ true };
+            bool dynamicNoHit{ true };
             mutable std::atomic<std::uint16_t> eventStage{ 0 };
             mutable std::atomic<bool> hasEventStage{ false };
 
@@ -130,14 +138,16 @@ namespace
                 std::uint16_t a_minStage,
                 std::uint16_t a_maxStage,
                 bool a_strictPlayerAlias,
-                bool a_pacifyTeammates) :
+                bool a_pacifyTeammates,
+                bool a_dynamicNoHit = true) :
                 name(std::move(a_name)),
                 quest(a_quest),
                 faction(a_faction),
                 minStage(a_minStage),
                 maxStage(a_maxStage),
                 strictPlayerAlias(a_strictPlayerAlias),
-                pacifyTeammates(a_pacifyTeammates)
+                pacifyTeammates(a_pacifyTeammates),
+                dynamicNoHit(a_dynamicNoHit)
             {}
 
             BrawlEntry(BrawlEntry&& a_other) noexcept :
@@ -148,6 +158,7 @@ namespace
                 maxStage(a_other.maxStage),
                 strictPlayerAlias(a_other.strictPlayerAlias),
                 pacifyTeammates(a_other.pacifyTeammates),
+                dynamicNoHit(a_other.dynamicNoHit),
                 eventStage(a_other.eventStage.load()),
                 hasEventStage(a_other.hasEventStage.load())
             {}
@@ -171,6 +182,11 @@ namespace
         {
             static UniversalBrawlGuard singleton;
             return &singleton;
+        }
+
+        void OnPostLoadGame()
+        {
+            RefreshActiveProtections();
         }
 
         void ResetProtections()
@@ -215,6 +231,8 @@ namespace
                 return;
             }
 
+            actorTypeNpcKeyword_ = dataHandler->LookupForm<RE::BGSKeyword>(kActorTypeNpcKeywordFormID, "Skyrim.esm");
+
             auto registerEntry = [&](
                 std::string_view a_label,
                 std::string_view a_mod,
@@ -224,7 +242,8 @@ namespace
                 std::uint16_t a_minStage = 0,
                 std::uint16_t a_maxStage = 0xFFFF,
                 bool a_strictPlayerAlias = false,
-                bool a_pacifyTeammates = true) {
+                bool a_pacifyTeammates = true,
+                bool a_dynamicNoHit = true) {
                 if (!dataHandler->LookupModByName(a_mod)) {
                     if (!a_optional) {
                         logger::warn("Brawl profile '{}' skipped: mod '{}' not loaded.", a_label, a_mod);
@@ -250,29 +269,30 @@ namespace
                     a_minStage,
                     a_maxStage,
                     a_strictPlayerAlias,
-                    a_pacifyTeammates
+                    a_pacifyTeammates,
+                    a_dynamicNoHit
                 );
 
                 if (faction) {
-                    logger::info("Registered brawl profile '{}' (Quest [{:08X}], Faction [{:08X}], pacify={}).",
-                        a_label, quest->GetFormID(), faction->GetFormID(), a_pacifyTeammates);
+                    logger::info("Registered brawl profile '{}' (Quest [{:08X}], Faction [{:08X}], pacify={}, noHit={}).",
+                        a_label, quest->GetFormID(), faction->GetFormID(), a_pacifyTeammates, a_dynamicNoHit);
                 } else {
-                    logger::info("Registered brawl profile '{}' (Quest [{:08X}], Mode: Quest Aliases, pacify={}).",
-                        a_label, quest->GetFormID(), a_pacifyTeammates);
+                    logger::info("Registered brawl profile '{}' (Quest [{:08X}], Mode: Quest Aliases, pacify={}, noHit={}).",
+                        a_label, quest->GetFormID(), a_pacifyTeammates, a_dynamicNoHit);
                 }
             };
 
             // Встроенные ванильные дуэли с участием игрока
-            registerEntry("Vanilla Tavern Brawl", "Skyrim.esm", 0x00047AE6, 0x0004CFA6, false, 10, 99, false, true);          // DGIntimidateQuest
-            registerEntry("Companions Vilkas Training", "Skyrim.esm", 0x000A3EBC, 0x000A3EBD, false, 10, 20, false, true);    // C00VilkasTrainingQuest
-            registerEntry("Companions Single Combat", "Skyrim.esm", 0x000880EB, 0x000880EC, false, 10, 99, false, true);      // CompanionsSingleCombatQuest
-            registerEntry("Blades Sky Haven Sparring", "Skyrim.esm", 0x001092D3, 0x00072834, false, 10, 199, false, true);    // MQSkyHavenSparring
+            registerEntry("Vanilla Tavern Brawl", "Skyrim.esm", 0x00047AE6, 0x0004CFA6, false, 10, 99, false, true, true);          // DGIntimidateQuest
+            registerEntry("Companions Vilkas Training", "Skyrim.esm", 0x000A3EBC, 0x000A3EBD, false, 10, 199, false, false, false); // C00VilkasTrainingQuest: только тихий AddTarget-хук без вмешательства в ИИ
+            registerEntry("Companions Single Combat", "Skyrim.esm", 0x000880EB, 0x000880EC, false, 10, 99, false, true, true);      // CompanionsSingleCombatQuest
+            registerEntry("Blades Sky Haven Sparring", "Skyrim.esm", 0x001092D3, 0x00072834, false, 10, 199, false, true, true);    // MQSkyHavenSparring
             // Ванильные квестовые сцены с проверкой OnHit, где НЕ нужно тормозить спутников
-            registerEntry("Companions Jorrvaskr Fight", "Skyrim.esm", 0x000BC0BD, 0x00000000, false, 1, 99, false, false);    // C00JorrvaskrFight
-            registerEntry("Windhelm Calixto Pursuit", "Skyrim.esm", 0x0001F7A3, 0x00000000, false, 110, 149, false, false);   // MS11
-            registerEntry("Windhelm Calixto Shadow", "Skyrim.esm", 0x00020556, 0x00000000, false, 10, 19, false, false);      // MS11b
+            registerEntry("Companions Jorrvaskr Fight", "Skyrim.esm", 0x000BC0BD, 0x00000000, false, 1, 99, false, false, false);   // C00JorrvaskrFight
+            registerEntry("Windhelm Calixto Pursuit", "Skyrim.esm", 0x0001F7A3, 0x00000000, false, 110, 149, false, false, false);  // MS11
+            registerEntry("Windhelm Calixto Shadow", "Skyrim.esm", 0x00020556, 0x00000000, false, 10, 19, false, false, false);     // MS11b
             // Модовые дуэли со сломанным фильтром на PlayerAlias
-            registerEntry("Falskaar Gabriel Brawl", "Falskaar.esm", 0x0018FF7E, 0x0018FF80, true, 10, 99, true, true);        // FalskaarBrawlQuest
+            registerEntry("Falskaar Gabriel Brawl", "Falskaar.esm", 0x0018FF7E, 0x0018FF80, true, 10, 99, true, true, true);        // FalskaarBrawlQuest
             // Загрузка дополнительных пользовательских профилей из Data/SKSE/Plugins/ModernizedMBBF.json
             LoadCustomProfilesFromJson(registerEntry);
 
@@ -289,7 +309,7 @@ namespace
             }
 
             InstallAddTargetHook();
-            logger::info("UniversalBrawlGuard active (v1.0.1): {} profile(s), {} dynamic MagicEffect(s), {} harmless explosion(s).",
+            logger::info("UniversalBrawlGuard active (v1.0.2): {} profile(s), {} dynamic MagicEffect(s), {} harmless explosion(s).",
                 entries_.size(), patchedEffects_.size(), harmlessExplosions_.size());
         }
 
@@ -337,7 +357,8 @@ namespace
                     }
                 }
 
-                if (a_event->newState == RE::ACTOR_COMBAT_STATE::kCombat && actor->IsPlayerTeammate()) {
+                if (a_event->newState == RE::ACTOR_COMBAT_STATE::kCombat && actor->IsPlayerTeammate() &&
+                    FindActiveBrawl(actor) == nullptr) {
                     if (ShouldPacifyAgainstTarget(target)) {
                         QueuePacifyCompanions();
                     }
@@ -359,9 +380,9 @@ namespace
             auto* target = a_event->target ? a_event->target->As<RE::Actor>() : nullptr;
             auto* srcForm = a_event->source != 0 ? RE::TESForm::LookupByID(a_event->source) : nullptr;
             auto* weap = srcForm ? srcForm->As<RE::TESObjectWEAP>() : nullptr;
-            const bool isUnarmedHit = (a_event->source == 0 || a_event->source == 0x000001F4 || (weap && weap->IsHandToHandMelee()));
+            const bool isUnarmedHit = (a_event->source == 0 || a_event->source == kUnarmedWeaponFormID || (weap && weap->IsHandToHandMelee()));
 
-            if (aggressor && target && isUnarmedHit) {
+            if (autoDetectEnabled_.load(std::memory_order_acquire) && aggressor && target && isUnarmedHit) {
                 RE::Actor* npcOpponent = nullptr;
                 if (aggressor->IsPlayerRef() && !target->IsPlayerRef()) {
                     npcOpponent = target;
@@ -383,7 +404,8 @@ namespace
                 }
             }
 
-            if (aggressor && target && aggressor->IsPlayerTeammate() && ShouldPacifyAgainstTarget(target)) {
+            if (aggressor && target && aggressor->IsPlayerTeammate() &&
+                FindActiveBrawl(aggressor) == nullptr && ShouldPacifyAgainstTarget(target)) {
                 QueuePacifyCompanions();
             }
 
@@ -445,6 +467,11 @@ namespace
                 return std::regex_search(block, m, re) ? (m[1].str() == "true") : defVal;
             };
 
+            autoDetectEnabled_.store(extractBool(content, "autoDetectBrawls", true), std::memory_order_release);
+            if (!autoDetectEnabled_.load(std::memory_order_acquire)) {
+                logger::info("Auto-detect of unregistered brawls is disabled in ModernizedMBBF.json.");
+            }
+
             std::size_t loadedCount = 0;
             for (std::sregex_iterator it(content.begin(), content.end(), objRegex), end; it != end; ++it) {
                 const std::string block = it->str();
@@ -459,7 +486,8 @@ namespace
                 const auto maxStage = static_cast<std::uint16_t>(extractInt(block, "maxStage", 99));
                 const bool strictPlayerAlias = extractBool(block, "strictPlayerAlias", false);
                 const bool pacifyTeammates = extractBool(block, "pacifyTeammates", true);
-                a_registerEntry(name, plugin, questID, factionID, true, minStage, maxStage, strictPlayerAlias, pacifyTeammates);
+                const bool dynamicNoHit = extractBool(block, "dynamicNoHit", true);
+                a_registerEntry(name, plugin, questID, factionID, true, minStage, maxStage, strictPlayerAlias, pacifyTeammates, dynamicNoHit);
                 ++loadedCount;
             }
 
@@ -488,12 +516,15 @@ namespace
             return false;
         }
 
-        static bool IsLikelyUnregisteredPlayerBrawl(RE::PlayerCharacter* a_player, RE::Actor* a_npc)
+        bool IsLikelyUnregisteredPlayerBrawl(RE::PlayerCharacter* a_player, RE::Actor* a_npc) const
         {
             if (!a_player || !a_npc || a_npc->IsGuard() || a_npc->IsPlayerTeammate() || a_npc->IsDead()) {
                 return false;
             }
-            if (!a_npc->HasKeywordString("ActorTypeNPC")) {
+            const bool isHumanoid = actorTypeNpcKeyword_
+                ? a_npc->HasKeyword(actorTypeNpcKeyword_)
+                : a_npc->HasKeywordString("ActorTypeNPC");
+            if (!isHumanoid) {
                 return false;
             }
             if (auto* avOwner = a_npc->AsActorValueOwner()) {
@@ -609,7 +640,7 @@ namespace
             auto* player = RE::PlayerCharacter::GetSingleton();
             const auto* playerBrawl = FindActiveBrawl(player);
             const bool hasAutoOpponents = HasLiveAutoOpponents();
-            const bool shouldProtectMagic = (playerBrawl != nullptr) || hasAutoOpponents;
+            const bool shouldProtectMagic = (playerBrawl != nullptr && playerBrawl->dynamicNoHit) || hasAutoOpponents;
             const bool shouldSuppressExplosions = (playerBrawl != nullptr && playerBrawl->strictPlayerAlias);
 
             const bool magicChanged = (magicProtectionActive_.exchange(shouldProtectMagic) != shouldProtectMagic);
@@ -681,14 +712,14 @@ namespace
                     if (auto* processLists = RE::ProcessLists::GetSingleton()) {
                         for (auto& handle : processLists->highActorHandles) {
                             if (auto actor = handle.get()) {
-                                if (actor->IsPlayerTeammate() && actor->IsInCombat()) {
+                                if (actor->IsPlayerTeammate() && actor->IsInCombat() && FindActiveBrawl(actor.get()) == nullptr) {
                                     auto combatTarget = actor->GetActorRuntimeData().currentCombatTarget.get();
                                     if (combatTarget && ShouldPacifyAgainstTarget(combatTarget.get())) {
                                         if (actor->IsWeaponDrawn()) {
                                             actor->DrawWeaponMagicHands(false);
                                         }
+                                        // Не вызываем StopAlarmOnActor(), чтобы не сбивать AI-пакеты самого дуэлянта
                                         actor->StopCombat();
-                                        actor->StopAlarmOnActor();
                                     }
                                 }
                             }
@@ -775,17 +806,19 @@ namespace
         static void InstallAddTargetHook()
         {
             REL::Relocation<std::uintptr_t> vtblChar{ RE::VTABLE_Character[4] };
-            funcChar_ = vtblChar.write_vfunc(0x01, Thunk_CharacterAddTarget);
+            funcChar_ = vtblChar.write_vfunc(kAddTargetVFuncIndex, Thunk_CharacterAddTarget);
 
             REL::Relocation<std::uintptr_t> vtblPlayer{ RE::VTABLE_PlayerCharacter[4] };
-            funcPlayer_ = vtblPlayer.write_vfunc(0x01, Thunk_PlayerAddTarget);
+            funcPlayer_ = vtblPlayer.write_vfunc(kAddTargetVFuncIndex, Thunk_PlayerAddTarget);
         }
 
         static inline REL::Relocation<decltype(Thunk_CharacterAddTarget)> funcChar_;
         static inline REL::Relocation<decltype(Thunk_PlayerAddTarget)> funcPlayer_;
+        RE::BGSKeyword* actorTypeNpcKeyword_{ nullptr };
         std::vector<BrawlEntry> entries_;
         std::vector<RE::EffectSetting*> patchedEffects_;
         std::vector<HarmlessExplosion> harmlessExplosions_;
+        std::atomic<bool> autoDetectEnabled_{ true };
         mutable std::shared_mutex autoDetectedMutex_;
         std::unordered_map<RE::FormID, std::chrono::steady_clock::time_point> autoDetectedOpponents_;
         std::atomic<bool> pacifyQueued_{ false };
@@ -836,6 +869,7 @@ namespace
             }
         };
 
+        // Проход 1: невраждебные плащи, скриптовые ауры и пустые триггеры
         for (auto* mgef : dataHandler->GetFormArray<RE::EffectSetting>()) {
             if (!mgef) {
                 continue;
@@ -854,12 +888,14 @@ namespace
             }
         }
 
+        // Проход 2: пассивные способности (когти каджита, перки перчаток, расовые пассивки, камни)
         for (auto* spell : dataHandler->GetFormArray<RE::SpellItem>()) {
             if (spell && spell->GetSpellType() == RE::MagicSystem::SpellType::kAbility) {
                 collectSpellEffects(spell, abilityCount);
             }
         }
 
+        // Проход 3: заклинания, накладываемые перками (Apply Combat Hit Spell / Apply Bash Spell и др.)
         for (auto* perk : dataHandler->GetFormArray<RE::BGSPerk>()) {
             if (!perk) {
                 continue;
@@ -891,8 +927,12 @@ namespace
         }
         if (a_msg->type == SKSE::MessagingInterface::kDataLoaded) {
             PatchMagicEffects();
-        } else if (a_msg->type == SKSE::MessagingInterface::kPreLoadGame || a_msg->type == SKSE::MessagingInterface::kNewGame) {
+        } else if (a_msg->type == SKSE::MessagingInterface::kPreLoadGame) {
             UniversalBrawlGuard::GetSingleton()->ResetProtections();
+        } else if (a_msg->type == SKSE::MessagingInterface::kNewGame) {
+            UniversalBrawlGuard::GetSingleton()->ResetProtections();
+        } else if (a_msg->type == SKSE::MessagingInterface::kPostLoadGame) {
+            UniversalBrawlGuard::GetSingleton()->OnPostLoadGame();
         }
     }
 }
@@ -901,7 +941,7 @@ extern "C" __declspec(dllexport) bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadIn
 {
     SKSE::Init(a_skse);
     SetupLog();
-    logger::info("ModernizedMBBF v1.0.1 loaded.");
+    logger::info("ModernizedMBBF v1.0.2 loaded.");
     if (const auto* messaging = SKSE::GetMessagingInterface()) {
         messaging->RegisterListener("SKSE", OnMessage);
     }
