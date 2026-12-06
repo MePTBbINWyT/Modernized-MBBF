@@ -1,0 +1,53 @@
+{
+  "en": {
+    "headerStatus": "Brawl Guard Status",
+    "statusActive": "Active Brawl: ",
+    "statusIdle": "Standby (Inactive outside brawls)",
+    "languageLabel": "Language",
+    "headerGeneral": "Brawl Protection & Rules",
+    "autoDetectLabel": "Auto-Detect Unregistered Brawls",
+    "autoDetectDesc": "DISABLE AT YOUR OWN RISK: Automatically detects brawls without a profile. Turning this off disables protection for street and most mod-added brawls.",
+    "protectBystandersLabel": "Protect Bystanders, Followers & Pets",
+    "protectBystandersDesc": "Makes civilians, companions, and pets invulnerable to stray hits during a brawl.",
+    "disableBrawlRulesLabel": "Brawl Rules (Allow Magic & Weapons) [WORK IN PROGRESS]",
+    "disableBrawlRulesDesc": "WORK IN PROGRESS (Scheduled for v1.0.4): Will disable rule-breaking disqualification in brawls so you can use spells, shouts, scrolls, and weapons.",
+    "forceStrictLabel": "Force Strict Mode (Combat Overhaul Compatibility)",
+    "forceStrictDesc": "Enables strict filtering of invisible projectiles and environmental object explosions for all brawls. Enable if a brawl aborts due to modded attacks.",
+    "btnReload": "Reload Config & Profiles",
+    "reloadedMsg": "Settings & profiles reloaded!"
+  },
+  "ru": {
+    "headerStatus": "Статус защиты драк",
+    "statusActive": "Активная драка: ",
+    "statusIdle": "Ожидание (Неактивно вне драк)",
+    "languageLabel": "Язык",
+    "headerGeneral": "Защита и правила кулачного боя",
+    "autoDetectLabel": "Автодетект незарегистрированных драк",
+    "autoDetectDesc": "ОТКЛЮЧАТЬ НА СВОЙ СТРАХ И РИСК: Автоматически распознаёт драки без профиля. Отключение лишит защиты уличные и большинство модовых драк.",
+    "protectBystandersLabel": "Защита зевак, напарников и питомцев",
+    "protectBystandersDesc": "Делает мирных жителей, спутников и домашних животных неуязвимыми для случайных попаданий во время драки.",
+    "disableBrawlRulesLabel": "Правила драк (Разрешает магию и оружие) [WORK IN PROGRESS]",
+    "disableBrawlRulesDesc": "WORK IN PROGRESS (Запланировано для v1.0.4): Отключение дисквалификации за использование заклинаний, криков, свитков и оружия в драках.",
+    "forceStrictLabel": "Принудительный строгий режим (Совместимость с оверхолами боевки)",
+    "forceStrictDesc": "Включает жёсткую фильтрацию невидимых проджектайлов и взрывов объектов окружения для всех драк. Включайте, если бравл срывается от модовых атак.",
+    "btnReload": "Перезагрузить конфиг и профили",
+    "reloadedMsg": "Настройки и профили перезагружены!"
+  },
+  "zh": {
+    "headerStatus": "拳斗保护状态",
+    "statusActive": "当前拳斗：",
+    "statusIdle": "待机中（非拳斗状态下不生效）",
+    "languageLabel": "语言",
+    "headerGeneral": "拳斗保护与规则",
+    "autoDetectLabel": "自动检测未注册的拳斗",
+    "autoDetectDesc": "关闭风险自负：自动识别没有专属档案的拳斗。关闭后将失去对街头及大多数Mod拳斗的保护。",
+    "protectBystandersLabel": "保护旁观者、随从与宠物",
+    "protectBystandersDesc": "在拳斗期间使平民、随从和宠物免疫误伤。",
+    "disableBrawlRulesLabel": "拳斗规则（允许法术与武器）[WORK IN PROGRESS]",
+    "disableBrawlRulesDesc": "WORK IN PROGRESS（计划于 v1.0.4 推出）：禁用拳斗中的违规判负机制，允许使用法术、龙吼、卷轴和武器。",
+    "forceStrictLabel": "强制严格模式（战斗大修Mod兼容）",
+    "forceStrictDesc": "为所有拳斗开启对隐形投射物与环境物体爆炸的严格过滤。若拳斗因Mod攻击而中断，请开启此项。",
+    "btnReload": "重新加载配置与档案",
+    "reloadedMsg": "设置与档案已重新加载！"
+  }
+}

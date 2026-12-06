@@ -1,16 +1,19 @@
 {
   "autoDetectBrawls": true,
+  "forceStrictMode": false,
+  "language": "en",
   "profiles": [
     {
+      "dynamicNoHit": true,
+      "factionFormID": "000801",
+      "maxStage": 99,
+      "minStage": 10,
       "name": "Example Custom Brawl (Template)",
+      "pacifyTeammates": true,
       "plugin": "YourCustomBrawlMod.esp",
       "questFormID": "000800",
-      "factionFormID": "000801",
-      "minStage": 10,
-      "maxStage": 99,
-      "strictPlayerAlias": false,
-      "pacifyTeammates": true,
-      "dynamicNoHit": true
+      "strictPlayerAlias": false
     }
-  ]
+  ],
+  "protectBystanders": true
 }
